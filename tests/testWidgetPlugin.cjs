@@ -4,6 +4,7 @@ const os = require('node:os');
 const path = require('node:path');
 const xcode = require('xcode');
 const { applyWidgetTargetToXcodeProject } = require('../plugins/withSairWidgets.js');
+const { assertSingleWidgetExtensionEmbed } = require('./assertWidgetPbxproj.cjs');
 
 const samplePbx = path.join(
   process.cwd(),
@@ -17,7 +18,7 @@ try {
   proj.parseSync();
 
   applyWidgetTargetToXcodeProject(proj, { version: '1.0.0', ios: { buildNumber: '1' } });
-  // Verify idempotency
+  // Verify idempotency when applied a second time
   applyWidgetTargetToXcodeProject(proj, { version: '1.0.0', ios: { buildNumber: '1' } });
 
   const written = proj.writeSync();
@@ -26,15 +27,7 @@ try {
   const reparsed = xcode.project(tmpPbx);
   reparsed.parseSync();
 
-  const nativeTargets = Object.entries(reparsed.pbxNativeTargetSection()).filter(
-    ([k]) => !k.endsWith('_comment')
-  );
-  const widgetEntries = nativeTargets.filter(
-    ([, v]) => String(v.name).replace(/^"|"$/g, '') === 'SairWidgetsExtension'
-  );
-  assert.equal(widgetEntries.length, 1, 'Expected exactly 1 SairWidgetsExtension target');
-
-  const widgetUuid = widgetEntries[0][0];
+  const { widgetUuid, widgetProductRef } = assertSingleWidgetExtensionEmbed(reparsed);
   const sourcesObj = reparsed.pbxSourcesBuildPhaseObj(widgetUuid);
   const resourcesObj = reparsed.pbxResourcesBuildPhaseObj(widgetUuid);
   const frameworksObj = reparsed.pbxFrameworksBuildPhaseObj(widgetUuid);
@@ -46,6 +39,31 @@ try {
   assert.ok(written.includes('SwiftUI.framework'));
   assert.ok(written.includes('Embed Foundation Extensions'));
   assert.ok(written.includes('xyz.saeer.ios.widgets'));
+
+  // Verify reconciliation repairs pre-existing duplicate copy phases & dependencies
+  const mainTarget = reparsed.getFirstTarget();
+  reparsed.addTargetDependency(mainTarget.uuid, [widgetUuid]);
+  const extraPhase = reparsed.addBuildPhase(
+    [],
+    'PBXCopyFilesBuildPhase',
+    'Copy Files',
+    mainTarget.uuid,
+    'app_extension'
+  );
+  const buildFileSection = reparsed.pbxBuildFileSection();
+  const dupBfUuid = reparsed.generateUuid();
+  buildFileSection[dupBfUuid] = {
+    isa: 'PBXBuildFile',
+    fileRef: widgetProductRef,
+    fileRef_comment: 'SairWidgetsExtension.appex',
+  };
+  extraPhase.buildPhase.files.push({
+    value: dupBfUuid,
+    comment: 'SairWidgetsExtension.appex in Copy Files',
+  });
+
+  applyWidgetTargetToXcodeProject(reparsed, { version: '1.0.0', ios: { buildNumber: '1' } });
+  assertSingleWidgetExtensionEmbed(reparsed);
 
   console.log('ALL WIDGET PLUGIN XCODE TESTS PASSED');
 } finally {

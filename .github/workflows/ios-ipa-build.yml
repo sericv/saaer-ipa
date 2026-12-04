@@ -33,12 +33,14 @@ jobs:
       - name: Generate native iOS project (Expo Prebuild)
         run: npx expo prebuild --platform ios --clean --no-install
 
-      - name: Verify WidgetKit extension target
+      - name: Verify WidgetKit extension target and idempotency
         run: |
           test -d ios/SairWidgets
           PBX_FILE="$(find ios -maxdepth 2 -name 'project.pbxproj' -print -quit)"
           test -n "$PBX_FILE"
-          grep -q "SairWidgetsExtension" "$PBX_FILE"
+          node tests/assertWidgetPbxproj.cjs "$PBX_FILE"
+          npx expo prebuild --platform ios --no-install
+          node tests/assertWidgetPbxproj.cjs "$PBX_FILE"
 
       - name: Install CocoaPods dependencies
         run: pod install --project-directory=ios

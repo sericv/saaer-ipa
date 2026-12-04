@@ -61,24 +61,241 @@ function withWidgetExtensionFiles(config) {
   ]);
 }
 
+function stripQuotes(value) {
+  return String(value || '').replace(/^"|"$/g, '');
+}
+
 function findTargetByName(xcodeProject, name) {
   const section = xcodeProject.pbxNativeTargetSection();
   for (const [uuid, target] of Object.entries(section)) {
     if (uuid.endsWith('_comment') || !target || typeof target !== 'object') continue;
-    const clean = String(target.name || '').replace(/^"|"$/g, '');
-    if (clean === name) {
+    if (stripQuotes(target.name) === name) {
       return { uuid, target };
     }
   }
   return null;
 }
 
+/**
+ * Ensures the main app target has at most one target dependency and one
+ * Embed Foundation Extensions PBXCopyFilesBuildPhase copying
+ * `SairWidgetsExtension.appex`. Reconciles what `node-xcode`'s `addTarget`
+ * already generates (`Copy Files` + `addTargetDependency`) instead of creating
+ * a duplicate copy phase.
+ */
+function reconcileWidgetEmbedAndDependency(
+  xcodeProject,
+  mainTargetUuid,
+  widgetTargetUuid,
+  widgetNativeTarget
+) {
+  if (!mainTargetUuid || !widgetTargetUuid || !widgetNativeTarget) {
+    return;
+  }
+
+  const objects = xcodeProject.hash.project.objects;
+  const nativeTargets = xcodeProject.pbxNativeTargetSection();
+  const mainNativeTarget = nativeTargets[mainTargetUuid];
+  if (!mainNativeTarget) {
+    return;
+  }
+
+  // 1. Ensure single PBXTargetDependency + PBXContainerItemProxy for widget target
+  if (!objects.PBXTargetDependency) {
+    objects.PBXTargetDependency = {};
+  }
+  if (!objects.PBXContainerItemProxy) {
+    objects.PBXContainerItemProxy = {};
+  }
+  const depSection = objects.PBXTargetDependency;
+  const proxySection = objects.PBXContainerItemProxy;
+
+  if (!Array.isArray(mainNativeTarget.dependencies)) {
+    mainNativeTarget.dependencies = [];
+  }
+
+  const widgetDepEntries = mainNativeTarget.dependencies.filter((entry) => {
+    const dep = entry && depSection[entry.value];
+    return dep && stripQuotes(dep.target) === stripQuotes(widgetTargetUuid);
+  });
+
+  if (widgetDepEntries.length === 0) {
+    xcodeProject.addTargetDependency(mainTargetUuid, [widgetTargetUuid]);
+  } else if (widgetDepEntries.length > 1) {
+    const keptDepUuid = widgetDepEntries[0].value;
+    const dupDepUuids = new Set(widgetDepEntries.slice(1).map((e) => e.value));
+    mainNativeTarget.dependencies = mainNativeTarget.dependencies.filter(
+      (entry) => !entry || !dupDepUuids.has(entry.value)
+    );
+
+    const keptProxyUuid = depSection[keptDepUuid]?.targetProxy;
+    for (const dupUuid of dupDepUuids) {
+      const proxyUuid = depSection[dupUuid]?.targetProxy;
+      delete depSection[dupUuid];
+      delete depSection[`${dupUuid}_comment`];
+      if (proxyUuid && proxyUuid !== keptProxyUuid) {
+        const stillReferenced = Object.entries(depSection).some(
+          ([k, v]) => !k.endsWith('_comment') && v && v.targetProxy === proxyUuid
+        );
+        if (!stillReferenced) {
+          delete proxySection[proxyUuid];
+          delete proxySection[`${proxyUuid}_comment`];
+        }
+      }
+    }
+  }
+
+  // 2. Ensure single PBXCopyFilesBuildPhase ("Embed Foundation Extensions") and single .appex entry
+  const appexName = `${WIDGET_TARGET_NAME}.appex`;
+  const productRef = stripQuotes(widgetNativeTarget.productReference);
+  if (!objects.PBXCopyFilesBuildPhase) {
+    objects.PBXCopyFilesBuildPhase = {};
+  }
+  const copySection = objects.PBXCopyFilesBuildPhase;
+  const buildFileSection = xcodeProject.pbxBuildFileSection();
+
+  if (!Array.isArray(mainNativeTarget.buildPhases)) {
+    mainNativeTarget.buildPhases = [];
+  }
+
+  const isWidgetBuildFile = (bfUuid) => {
+    const bf = buildFileSection[bfUuid];
+    if (!bf) return false;
+    return (
+      (productRef && stripQuotes(bf.fileRef) === productRef) ||
+      stripQuotes(bf.fileRef_comment) === appexName
+    );
+  };
+
+  const matchingPhaseRefs = mainNativeTarget.buildPhases.filter((ref) => {
+    const phase = ref && copySection[ref.value];
+    if (!phase || typeof phase !== 'object') return false;
+    const files = Array.isArray(phase.files) ? phase.files : [];
+    const hasWidgetFile = files.some((f) => f && isWidgetBuildFile(f.value));
+    const isNamedEmbed =
+      stripQuotes(phase.name) === 'Embed Foundation Extensions' &&
+      Number(phase.dstSubfolderSpec) === 13;
+    return hasWidgetFile || isNamedEmbed;
+  });
+
+  const appendWidgetBuildFile = (phase) => {
+    const buildFileUuid = xcodeProject.generateUuid();
+    buildFileSection[buildFileUuid] = {
+      isa: 'PBXBuildFile',
+      fileRef: productRef,
+      fileRef_comment: appexName,
+      settings: { ATTRIBUTES: ['RemoveHeadersOnCopy'] },
+    };
+    buildFileSection[`${buildFileUuid}_comment`] = `${appexName} in Embed Foundation Extensions`;
+    phase.files.push({
+      value: buildFileUuid,
+      comment: `${appexName} in Embed Foundation Extensions`,
+    });
+  };
+
+  if (matchingPhaseRefs.length === 0) {
+    const embedPhase = xcodeProject.addBuildPhase(
+      [],
+      'PBXCopyFilesBuildPhase',
+      'Embed Foundation Extensions',
+      mainTargetUuid,
+      'app_extension'
+    );
+
+    if (embedPhase && embedPhase.buildPhase) {
+      embedPhase.buildPhase.dstSubfolderSpec = 13;
+      embedPhase.buildPhase.dstPath = '""';
+      appendWidgetBuildFile(embedPhase.buildPhase);
+    }
+    return;
+  }
+
+  const keptPhaseRef =
+    matchingPhaseRefs.find(
+      (ref) => stripQuotes(copySection[ref.value]?.name) === 'Embed Foundation Extensions'
+    ) || matchingPhaseRefs[0];
+
+  const keptPhase = copySection[keptPhaseRef.value];
+  keptPhase.name = '"Embed Foundation Extensions"';
+  keptPhase.dstSubfolderSpec = 13;
+  keptPhase.dstPath = '""';
+  keptPhaseRef.comment = 'Embed Foundation Extensions';
+  copySection[`${keptPhaseRef.value}_comment`] = 'Embed Foundation Extensions';
+
+  if (!Array.isArray(keptPhase.files)) {
+    keptPhase.files = [];
+  }
+
+  const keptWidgetFiles = keptPhase.files.filter((f) => f && isWidgetBuildFile(f.value));
+  if (keptWidgetFiles.length === 0) {
+    appendWidgetBuildFile(keptPhase);
+  } else {
+    const primaryFileEntry = keptWidgetFiles[0];
+    const primaryBf = buildFileSection[primaryFileEntry.value];
+    if (primaryBf) {
+      primaryBf.fileRef = productRef;
+      primaryBf.fileRef_comment = appexName;
+      primaryBf.settings = { ATTRIBUTES: ['RemoveHeadersOnCopy'] };
+    }
+    buildFileSection[`${primaryFileEntry.value}_comment`] =
+      `${appexName} in Embed Foundation Extensions`;
+    primaryFileEntry.comment = `${appexName} in Embed Foundation Extensions`;
+
+    const dupBfUuids = new Set(keptWidgetFiles.slice(1).map((f) => f.value));
+    if (dupBfUuids.size > 0) {
+      keptPhase.files = keptPhase.files.filter((f) => !f || !dupBfUuids.has(f.value));
+      for (const dupUuid of dupBfUuids) {
+        delete buildFileSection[dupUuid];
+        delete buildFileSection[`${dupUuid}_comment`];
+      }
+    }
+  }
+
+  // Remove any duplicate copy phases / redundant .appex entries
+  const removedPhaseUuids = new Set();
+  for (const phaseRef of matchingPhaseRefs) {
+    if (phaseRef === keptPhaseRef) continue;
+    const phase = copySection[phaseRef.value];
+    if (!phase || !Array.isArray(phase.files)) continue;
+
+    const remainingFiles = [];
+    for (const fileEntry of phase.files) {
+      if (fileEntry && isWidgetBuildFile(fileEntry.value)) {
+        delete buildFileSection[fileEntry.value];
+        delete buildFileSection[`${fileEntry.value}_comment`];
+      } else {
+        remainingFiles.push(fileEntry);
+      }
+    }
+    phase.files = remainingFiles;
+
+    if (phase.files.length === 0) {
+      removedPhaseUuids.add(phaseRef.value);
+      delete copySection[phaseRef.value];
+      delete copySection[`${phaseRef.value}_comment`];
+    }
+  }
+
+  if (removedPhaseUuids.size > 0) {
+    mainNativeTarget.buildPhases = mainNativeTarget.buildPhases.filter(
+      (ref) => !ref || !removedPhaseUuids.has(ref.value)
+    );
+  }
+}
+
 function applyWidgetTargetToXcodeProject(xcodeProject, config) {
-  if (findTargetByName(xcodeProject, WIDGET_TARGET_NAME)) {
+  const mainTarget = xcodeProject.getFirstTarget();
+  const existing = findTargetByName(xcodeProject, WIDGET_TARGET_NAME);
+  if (existing) {
+    reconcileWidgetEmbedAndDependency(
+      xcodeProject,
+      mainTarget?.uuid,
+      existing.uuid,
+      existing.target
+    );
     return xcodeProject;
   }
 
-  const mainTarget = xcodeProject.getFirstTarget();
   const version = config.version || '1.0.0';
   const buildNumber = config.ios?.buildNumber || '1';
 
@@ -177,40 +394,14 @@ function applyWidgetTargetToXcodeProject(xcodeProject, config) {
     }
   }
 
-  // 5. Embed .appex into main app target referencing target's exact productReference
+  // 5. Reconcile target dependency and single Embed Foundation Extensions copy phase
   if (mainTarget) {
-    xcodeProject.addTargetDependency(mainTarget.uuid, [target.uuid]);
-
-    const embedPhase = xcodeProject.addBuildPhase(
-      [],
-      'PBXCopyFilesBuildPhase',
-      'Embed Foundation Extensions',
+    reconcileWidgetEmbedAndDependency(
+      xcodeProject,
       mainTarget.uuid,
-      'app_extension'
+      target.uuid,
+      target.pbxNativeTarget
     );
-
-    if (embedPhase && embedPhase.buildPhase) {
-      embedPhase.buildPhase.dstSubfolderSpec = 13;
-      embedPhase.buildPhase.dstPath = '""';
-
-      const productRef = target.pbxNativeTarget.productReference;
-      const buildFileUuid = xcodeProject.generateUuid();
-      const buildFileSection = xcodeProject.pbxBuildFileSection();
-
-      buildFileSection[buildFileUuid] = {
-        isa: 'PBXBuildFile',
-        fileRef: productRef,
-        fileRef_comment: `${WIDGET_TARGET_NAME}.appex`,
-        settings: { ATTRIBUTES: ['RemoveHeadersOnCopy'] },
-      };
-      buildFileSection[`${buildFileUuid}_comment`] =
-        `${WIDGET_TARGET_NAME}.appex in Embed Foundation Extensions`;
-
-      embedPhase.buildPhase.files.push({
-        value: buildFileUuid,
-        comment: `${WIDGET_TARGET_NAME}.appex in Embed Foundation Extensions`,
-      });
-    }
   }
 
   return xcodeProject;
