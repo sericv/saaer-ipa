@@ -1,12 +1,16 @@
-name: NUDGE iOS IPA Build
+name: SAIR iOS IPA Build
 
 on:
   workflow_dispatch:
 
 jobs:
   build-ios:
-    name: Build NUDGE IPA
+    name: Build SAIR IPA
     runs-on: macos-latest
+
+    env:
+      CI: "1"
+      EXPO_NO_TELEMETRY: "1"
 
     steps:
       - name: Checkout repository
@@ -15,47 +19,72 @@ jobs:
       - name: Set up Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: 22
+          node-version: "22"
           cache: npm
 
       - name: Install JavaScript dependencies
-        run: npm ci
+        run: npm ci --legacy-peer-deps
 
-      - name: Generate native iOS project
-        run: npx expo prebuild --platform ios --no-install
+      - name: Verify TypeScript and unit tests
+        run: |
+          npx tsc --noEmit
+          npm test
+
+      - name: Generate native iOS project (Expo Prebuild)
+        run: npx expo prebuild --platform ios --clean --no-install
+
+      - name: Verify WidgetKit extension target
+        run: |
+          test -d ios/SairWidgets
+          PBX_FILE="$(find ios -maxdepth 2 -name 'project.pbxproj' -print -quit)"
+          test -n "$PBX_FILE"
+          grep -q "SairWidgetsExtension" "$PBX_FILE"
 
       - name: Install CocoaPods dependencies
         run: pod install --project-directory=ios
 
       - name: Build iOS app without code signing
         run: |
+          WORKSPACE="$(find ios -maxdepth 1 -name '*.xcworkspace' -print -quit)"
+          if [ -z "$WORKSPACE" ]; then
+            echo "Could not find generated .xcworkspace in ios/"
+            exit 1
+          fi
+          SCHEME="$(basename "$WORKSPACE" .xcworkspace)"
+          echo "Building workspace=$WORKSPACE scheme=$SCHEME"
           xcodebuild \
-            -workspace ios/Nudge.xcworkspace \
-            -scheme Nudge \
+            -workspace "$WORKSPACE" \
+            -scheme "$SCHEME" \
             -configuration Release \
             -sdk iphoneos \
             -destination 'generic/platform=iOS' \
             -derivedDataPath build/ios-derived \
             CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
             build
 
       - name: Package unsigned IPA
         run: |
           APP_PATH="$(find build/ios-derived/Build/Products/Release-iphoneos -maxdepth 1 -name '*.app' -print -quit)"
           if [ -z "$APP_PATH" ]; then
-            echo "Build succeeded but the .app file was not found."
+            echo "Build succeeded but the .app bundle was not found."
             exit 1
+          fi
+
+          if [ ! -d "$APP_PATH/PlugIns/SairWidgetsExtension.appex" ]; then
+            echo "Warning: SairWidgetsExtension.appex not found inside PlugIns"
           fi
 
           mkdir -p ipa/Payload
           cp -R "$APP_PATH" ipa/Payload/
           cd ipa
-          zip -qr -9 NUDGE-unsigned.ipa Payload
+          zip -qr -9 SAIR-unsigned.ipa Payload
 
       - name: Upload IPA as workflow artifact
         uses: actions/upload-artifact@v4
         with:
-          name: NUDGE-unsigned-IPA
-          path: ipa/NUDGE-unsigned.ipa
+          name: SAIR-unsigned-IPA
+          path: ipa/SAIR-unsigned.ipa
           if-no-files-found: error
           retention-days: 14

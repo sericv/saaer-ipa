@@ -45,18 +45,26 @@ struct TaskCheckIcon: View {
   let palette: SairWidgetPalette
 
   var body: some View {
-    if #available(iOS 17.0, *), task.canCompleteInline && !task.completed {
-      Button(intent: CompleteTaskIntent(taskId: task.id)) {
-        Image(systemName: "circle")
-          .font(.system(size: 16, weight: .medium))
-          .foregroundColor(task.priority == "high" ? palette.accent : palette.textSecondary)
+    if #available(iOS 17.0, *) {
+      if task.canCompleteInline && !task.completed {
+        Button(intent: CompleteTaskIntent(taskId: task.id)) {
+          Image(systemName: "circle")
+            .font(.system(size: 16, weight: .medium))
+            .foregroundColor(task.priority == "high" ? palette.accent : palette.textSecondary)
+        }
+        .buttonStyle(.plain)
+      } else {
+        statusIcon
       }
-      .buttonStyle(.plain)
     } else {
-      Image(systemName: task.completed ? "checkmark.circle.fill" : "circle")
-        .font(.system(size: 16, weight: .medium))
-        .foregroundColor(task.completed ? palette.sage : palette.textSecondary)
+      statusIcon
     }
+  }
+
+  private var statusIcon: some View {
+    Image(systemName: task.completed ? "checkmark.circle.fill" : "circle")
+      .font(.system(size: 16, weight: .medium))
+      .foregroundColor(task.completed ? palette.sage : palette.textSecondary)
   }
 }
 
@@ -137,7 +145,7 @@ struct SmallHomeWidgetView: View {
       }
       .frame(height: 4)
     }
-    .padding(14)
+    .modifier(WidgetRootPaddingModifier())
     .widgetURL(primaryURL(snapshot: snapshot, primaryTask: primaryTask))
   }
 }
@@ -171,7 +179,7 @@ struct MediumHomeWidgetView: View {
           .foregroundColor(palette.textSecondary)
         Spacer()
       } else if snapshot.dataMode == "pinned_note", let note = snapshot.pinnedNote {
-        Link(destination: URL(string: "sair://note/\(note.id)")!) {
+        Link(destination: sairDeepLink("note/\(note.id)")) {
           VStack(alignment: .leading, spacing: 5) {
             Text(note.title)
               .font(.system(size: 14, weight: .semibold))
@@ -204,7 +212,7 @@ struct MediumHomeWidgetView: View {
           ForEach(items) { task in
             HStack(spacing: 8) {
               TaskCheckIcon(task: task, palette: palette)
-              Link(destination: URL(string: "sair://task/\(task.id)")!) {
+              Link(destination: sairDeepLink("task/\(task.id)")) {
                 HStack {
                   Text(task.title)
                     .font(.system(size: 13, weight: .medium))
@@ -230,7 +238,7 @@ struct MediumHomeWidgetView: View {
         }
       }
     }
-    .padding(14)
+    .modifier(WidgetRootPaddingModifier())
     .widgetURL(URL(string: snapshot.dataMode == "pinned_note" ? "sair://notes" : "sair://tasks")!)
   }
 }
@@ -293,7 +301,7 @@ struct LargeHomeWidgetView: View {
             ForEach(items) { task in
               HStack(spacing: 8) {
                 TaskCheckIcon(task: task, palette: palette)
-                Link(destination: URL(string: "sair://task/\(task.id)")!) {
+                Link(destination: sairDeepLink("task/\(task.id)")) {
                   HStack {
                     VStack(alignment: .leading, spacing: 1) {
                       Text(task.title)
@@ -333,7 +341,7 @@ struct LargeHomeWidgetView: View {
 
         if snapshot.showPinnedNote, let note = snapshot.pinnedNote {
           Spacer(minLength: 2)
-          Link(destination: URL(string: "sair://note/\(note.id)")!) {
+          Link(destination: sairDeepLink("note/\(note.id)")) {
             VStack(alignment: .leading, spacing: 3) {
               HStack(spacing: 5) {
                 Image(systemName: "pin.fill")
@@ -358,7 +366,7 @@ struct LargeHomeWidgetView: View {
         }
       }
     }
-    .padding(14)
+    .modifier(WidgetRootPaddingModifier())
     .widgetURL(URL(string: "sair://tasks")!)
   }
 }
@@ -380,14 +388,19 @@ private func headerTitle(for snapshot: WidgetSnapshot, text: SairText) -> String
   }
 }
 
+func sairDeepLink(_ path: String) -> URL {
+  let encoded = path.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? path
+  return URL(string: "sair://\(encoded)") ?? URL(string: "sair://tasks")!
+}
+
 private func primaryURL(snapshot: WidgetSnapshot, primaryTask: WidgetTaskItem?) -> URL {
   if snapshot.dataMode == "pinned_note", let note = snapshot.pinnedNote {
-    return URL(string: "sair://note/\(note.id)")!
+    return sairDeepLink("note/\(note.id)")
   }
   if let task = primaryTask {
-    return URL(string: "sair://task/\(task.id)")!
+    return sairDeepLink("task/\(task.id)")
   }
-  return URL(string: "sair://tasks")!
+  return sairDeepLink("tasks")
 }
 
 struct SairHomeWidgetEntryView: View {
@@ -432,6 +445,16 @@ struct WidgetContainerBgModifier: ViewModifier {
   }
 }
 
+struct WidgetRootPaddingModifier: ViewModifier {
+  func body(content: Content) -> some View {
+    if #available(iOSApplicationExtension 17.0, *) {
+      content
+    } else {
+      content.padding(14)
+    }
+  }
+}
+
 struct SairHomeWidget: Widget {
   let kind: String = "SairHomeWidget"
 
@@ -442,6 +465,5 @@ struct SairHomeWidget: Widget {
     .configurationDisplayName("سير | SAIR")
     .description("عرض مهامك اليومية ونسبة الإنجاز والملاحظات المثبتة.")
     .supportedFamilies([.systemSmall, .systemMedium, .systemLarge])
-    .contentMarginsDisabled()
   }
 }

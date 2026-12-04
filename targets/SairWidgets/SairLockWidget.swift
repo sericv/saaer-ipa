@@ -61,8 +61,8 @@ struct SairLockWidgetEntryView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .widgetURL(
           nearest != nil
-            ? URL(string: "sair://task/\(nearest!.id)")!
-            : URL(string: "sair://tasks")!
+            ? sairDeepLink("task/\(nearest!.id)")
+            : sairDeepLink("tasks")
         )
 
       default:

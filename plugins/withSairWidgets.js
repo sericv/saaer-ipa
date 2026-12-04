@@ -161,7 +161,8 @@ function applyWidgetTargetToXcodeProject(xcodeProject, config) {
           CURRENT_PROJECT_VERSION: `"${buildNumber}"`,
           GENERATE_INFOPLIST_FILE: 'NO',
           INFOPLIST_FILE: `"${WIDGET_DIR_NAME}/Info.plist"`,
-          IPHONEOS_DEPLOYMENT_TARGET: '16.0',
+          IPHONEOS_DEPLOYMENT_TARGET: '16.4',
+          APPLICATION_EXTENSION_API_ONLY: 'YES',
           LD_RUNPATH_SEARCH_PATHS:
             '"$(inherited) @executable_path/Frameworks @executable_path/../../Frameworks"',
           MARKETING_VERSION: `"${version}"`,

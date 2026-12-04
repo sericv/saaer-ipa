@@ -5,7 +5,7 @@ Pod::Spec.new do |s|
   s.description    = 'Shares task and note snapshots with SAIR WidgetKit extension via App Groups and triggers timeline reloads.'
   s.author         = 'SAIR'
   s.homepage       = 'https://saeer.xyz'
-  s.platforms      = { :ios => '16.0' }
+  s.platforms      = { :ios => '16.4' }
   s.source         = { :git => '' }
   s.static_framework = true
 
