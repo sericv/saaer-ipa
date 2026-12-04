@@ -12,7 +12,7 @@ export function getTodayIso(): string {
 }
 
 export function parseIsoDate(dateStr?: string | null): Date | null {
-  if (!dateStr) return null;
+  if (!dateStr || typeof dateStr !== 'string') return null;
   const clean = dateStr.split('T')[0];
   const parts = clean.split('-').map(Number);
   if (parts.length !== 3 || parts.some(Number.isNaN)) return null;
@@ -28,12 +28,12 @@ export function isSameDay(a: Date, b: Date): boolean {
 }
 
 export function isOverdueDate(dueDate?: string | null): boolean {
-  if (!dueDate) return false;
+  if (!dueDate || typeof dueDate !== 'string') return false;
   return dueDate.split('T')[0] < getTodayIso();
 }
 
 export function isTodayDate(dueDate?: string | null): boolean {
-  if (!dueDate) return false;
+  if (!dueDate || typeof dueDate !== 'string') return false;
   return dueDate.split('T')[0] === getTodayIso();
 }
 
@@ -86,6 +86,7 @@ export function getWeekdayLabels(lang: LanguageCode, weekStart: WeekStartDay): s
 }
 
 export function formatTimeString(timeStr: string, lang: LanguageCode): string {
+  if (!timeStr || typeof timeStr !== 'string') return '';
   const [hStr, mStr] = timeStr.split(':');
   const h = Number(hStr);
   const m = Number(mStr);

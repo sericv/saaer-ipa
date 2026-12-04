@@ -1,6 +1,21 @@
-import { ref, set, update, remove, onValue } from 'firebase/database';
+import { ref, set, update, remove, onValue, get } from 'firebase/database';
 import { database } from '../config/firebase';
 import { Task, TaskNote } from '../types/models';
+import { withTimeout } from '../utils/asyncTimeout';
+
+function mapTasksSnapshot(data: Record<string, Omit<Task, 'id'>> | null): Task[] {
+  if (!data || typeof data !== 'object') {
+    return [];
+  }
+  const list: Task[] = Object.keys(data).map((key) => ({
+    id: key,
+    ...data[key],
+  }));
+  list.sort(
+    (a, b) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime()
+  );
+  return list;
+}
 
 export function listenToTasks(
   userId: string,
@@ -11,25 +26,19 @@ export function listenToTasks(
   return onValue(
     tasksRef,
     (snapshot) => {
-      const data = snapshot.val() as Record<string, Omit<Task, 'id'>> | null;
-      if (!data) {
-        callback([]);
-        return;
-      }
-      const list: Task[] = Object.keys(data).map((key) => ({
-        id: key,
-        ...data[key],
-      }));
-      list.sort(
-        (a, b) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime()
-      );
-      callback(list);
+      callback(mapTasksSnapshot(snapshot.val() as Record<string, Omit<Task, 'id'>> | null));
     },
     (error) => {
       console.error('[TaskService] Error fetching tasks:', error);
       errorCallback?.(error);
     }
   );
+}
+
+export async function fetchTasksOnce(userId: string, timeoutMs = 6000): Promise<Task[]> {
+  const tasksRef = ref(database, `users/${userId}/tasks`);
+  const snapshot = await withTimeout(get(tasksRef), timeoutMs, 'fetchTasksOnce');
+  return mapTasksSnapshot(snapshot.val() as Record<string, Omit<Task, 'id'>> | null);
 }
 
 export async function createTask(userId: string, taskData: Partial<Task>): Promise<Task> {

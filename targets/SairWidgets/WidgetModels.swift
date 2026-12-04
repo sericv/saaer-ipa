@@ -15,6 +15,58 @@ struct WidgetTaskItem: Codable, Identifiable, Hashable {
   let canCompleteInline: Bool
   let subtasksTotal: Int
   let subtasksCompleted: Int
+
+  enum CodingKeys: String, CodingKey {
+    case id, title, dueDate, dueTime, dueLabel, priority, status, completed,
+         isOverdue, isParent, canCompleteInline, subtasksTotal, subtasksCompleted
+  }
+
+  init(
+    id: String,
+    title: String,
+    dueDate: String?,
+    dueTime: String?,
+    dueLabel: String?,
+    priority: String,
+    status: String,
+    completed: Bool,
+    isOverdue: Bool,
+    isParent: Bool,
+    canCompleteInline: Bool,
+    subtasksTotal: Int,
+    subtasksCompleted: Int
+  ) {
+    self.id = id
+    self.title = title
+    self.dueDate = dueDate
+    self.dueTime = dueTime
+    self.dueLabel = dueLabel
+    self.priority = priority
+    self.status = status
+    self.completed = completed
+    self.isOverdue = isOverdue
+    self.isParent = isParent
+    self.canCompleteInline = canCompleteInline
+    self.subtasksTotal = subtasksTotal
+    self.subtasksCompleted = subtasksCompleted
+  }
+
+  init(from decoder: Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    id = (try? c.decode(String.self, forKey: .id)) ?? UUID().uuidString
+    title = (try? c.decode(String.self, forKey: .title)) ?? ""
+    dueDate = try? c.decodeIfPresent(String.self, forKey: .dueDate)
+    dueTime = try? c.decodeIfPresent(String.self, forKey: .dueTime)
+    dueLabel = try? c.decodeIfPresent(String.self, forKey: .dueLabel)
+    priority = (try? c.decode(String.self, forKey: .priority)) ?? "medium"
+    status = (try? c.decode(String.self, forKey: .status)) ?? "pending"
+    completed = (try? c.decode(Bool.self, forKey: .completed)) ?? false
+    isOverdue = (try? c.decode(Bool.self, forKey: .isOverdue)) ?? false
+    isParent = (try? c.decode(Bool.self, forKey: .isParent)) ?? false
+    canCompleteInline = (try? c.decode(Bool.self, forKey: .canCompleteInline)) ?? true
+    subtasksTotal = (try? c.decode(Int.self, forKey: .subtasksTotal)) ?? 0
+    subtasksCompleted = (try? c.decode(Int.self, forKey: .subtasksCompleted)) ?? 0
+  }
 }
 
 struct WidgetNoteItem: Codable, Hashable {
@@ -23,6 +75,27 @@ struct WidgetNoteItem: Codable, Hashable {
   let snippet: String
   let category: String
   let colorId: String
+
+  enum CodingKeys: String, CodingKey {
+    case id, title, snippet, category, colorId
+  }
+
+  init(id: String, title: String, snippet: String, category: String, colorId: String) {
+    self.id = id
+    self.title = title
+    self.snippet = snippet
+    self.category = category
+    self.colorId = colorId
+  }
+
+  init(from decoder: Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    id = (try? c.decode(String.self, forKey: .id)) ?? ""
+    title = (try? c.decode(String.self, forKey: .title)) ?? ""
+    snippet = (try? c.decode(String.self, forKey: .snippet)) ?? ""
+    category = (try? c.decode(String.self, forKey: .category)) ?? ""
+    colorId = (try? c.decode(String.self, forKey: .colorId)) ?? "classic"
+  }
 }
 
 struct WidgetSnapshot: Codable {
@@ -42,6 +115,68 @@ struct WidgetSnapshot: Codable {
   let highPriorityTasks: [WidgetTaskItem]
   let pinnedNote: WidgetNoteItem?
   let updatedAt: String
+
+  enum CodingKeys: String, CodingKey {
+    case version, isSignedIn, language, isRTL, theme, dataMode, showPinnedNote, privacyMode,
+         remainingCount, completedCount, totalCount, completionRate, tasks,
+         highPriorityTasks, pinnedNote, updatedAt
+  }
+
+  init(
+    version: Int,
+    isSignedIn: Bool,
+    language: String,
+    isRTL: Bool,
+    theme: String,
+    dataMode: String,
+    showPinnedNote: Bool,
+    privacyMode: Bool,
+    remainingCount: Int,
+    completedCount: Int,
+    totalCount: Int,
+    completionRate: Int,
+    tasks: [WidgetTaskItem],
+    highPriorityTasks: [WidgetTaskItem],
+    pinnedNote: WidgetNoteItem?,
+    updatedAt: String
+  ) {
+    self.version = version
+    self.isSignedIn = isSignedIn
+    self.language = language
+    self.isRTL = isRTL
+    self.theme = theme
+    self.dataMode = dataMode
+    self.showPinnedNote = showPinnedNote
+    self.privacyMode = privacyMode
+    self.remainingCount = remainingCount
+    self.completedCount = completedCount
+    self.totalCount = totalCount
+    self.completionRate = completionRate
+    self.tasks = tasks
+    self.highPriorityTasks = highPriorityTasks
+    self.pinnedNote = pinnedNote
+    self.updatedAt = updatedAt
+  }
+
+  init(from decoder: Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    version = (try? c.decode(Int.self, forKey: .version)) ?? 1
+    isSignedIn = (try? c.decode(Bool.self, forKey: .isSignedIn)) ?? false
+    language = (try? c.decode(String.self, forKey: .language)) ?? "ar"
+    isRTL = (try? c.decode(Bool.self, forKey: .isRTL)) ?? true
+    theme = (try? c.decode(String.self, forKey: .theme)) ?? "classic"
+    dataMode = (try? c.decode(String.self, forKey: .dataMode)) ?? "today"
+    showPinnedNote = (try? c.decode(Bool.self, forKey: .showPinnedNote)) ?? true
+    privacyMode = (try? c.decode(Bool.self, forKey: .privacyMode)) ?? false
+    remainingCount = (try? c.decode(Int.self, forKey: .remainingCount)) ?? 0
+    completedCount = (try? c.decode(Int.self, forKey: .completedCount)) ?? 0
+    totalCount = (try? c.decode(Int.self, forKey: .totalCount)) ?? 0
+    completionRate = (try? c.decode(Int.self, forKey: .completionRate)) ?? 0
+    tasks = (try? c.decode([WidgetTaskItem].self, forKey: .tasks)) ?? []
+    highPriorityTasks = (try? c.decode([WidgetTaskItem].self, forKey: .highPriorityTasks)) ?? []
+    pinnedNote = try? c.decodeIfPresent(WidgetNoteItem.self, forKey: .pinnedNote)
+    updatedAt = (try? c.decode(String.self, forKey: .updatedAt)) ?? ""
+  }
 
   static let empty = WidgetSnapshot(
     version: 1,
@@ -66,18 +201,41 @@ struct WidgetSnapshot: Codable {
 enum SairSharedStore {
   static let appGroupId = "group.xyz.saeer.ios.widgets"
   static let snapshotKey = "sair_widget_snapshot"
+  static let snapshotFileName = "sair_widget_snapshot.json"
   static let pendingCompletionsKey = "sair_widget_pending_completions"
 
+  private static func decodeSnapshot(from data: Data) -> WidgetSnapshot? {
+    return try? JSONDecoder().decode(WidgetSnapshot.self, from: data)
+  }
+
   static func loadSnapshot() -> WidgetSnapshot {
-    guard
-      let defaults = UserDefaults(suiteName: appGroupId),
-      let json = defaults.string(forKey: snapshotKey),
-      let data = json.data(using: .utf8),
-      let decoded = try? JSONDecoder().decode(WidgetSnapshot.self, from: data)
-    else {
+    var fileSnapshot: WidgetSnapshot?
+    if let containerUrl = FileManager.default.containerURL(
+      forSecurityApplicationGroupIdentifier: appGroupId
+    ) {
+      let fileUrl = containerUrl.appendingPathComponent(snapshotFileName)
+      if let data = try? Data(contentsOf: fileUrl) {
+        fileSnapshot = decodeSnapshot(from: data)
+      }
+    }
+
+    var defaultsSnapshot: WidgetSnapshot?
+    if let defaults = UserDefaults(suiteName: appGroupId),
+       let json = defaults.string(forKey: snapshotKey),
+       let data = json.data(using: .utf8) {
+      defaultsSnapshot = decodeSnapshot(from: data)
+    }
+
+    switch (fileSnapshot, defaultsSnapshot) {
+    case let (f?, d?):
+      return f.updatedAt >= d.updatedAt ? f : d
+    case let (f?, nil):
+      return f
+    case let (nil, d?):
+      return d
+    default:
       return .empty
     }
-    return decoded
   }
 
   static func markTaskCompletedLocally(taskId: String) {
@@ -159,8 +317,13 @@ enum SairSharedStore {
     if let encoded = try? JSONEncoder().encode(updated),
        let jsonStr = String(data: encoded, encoding: .utf8) {
       defaults.set(jsonStr, forKey: snapshotKey)
+      if let containerUrl = FileManager.default.containerURL(
+        forSecurityApplicationGroupIdentifier: appGroupId
+      ) {
+        let fileUrl = containerUrl.appendingPathComponent(snapshotFileName)
+        try? encoded.write(to: fileUrl, options: [.atomic])
+      }
     }
-    defaults.synchronize()
   }
 }
 

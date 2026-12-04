@@ -71,24 +71,40 @@ export interface WidgetSnapshotPayload {
   updatedAt: string;
 }
 
+function safeString(value: unknown): string {
+  return typeof value === 'string' ? value : '';
+}
+
+function safeOptionalString(value: unknown): string | null {
+  return typeof value === 'string' && value.trim().length > 0 ? value : null;
+}
+
+function safeNonNegInt(value: unknown): number {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0
+    ? Math.round(value)
+    : 0;
+}
+
 function formatWidgetDueLabel(task: Task, lang: LanguageCode): string | null {
-  if (!task.dueDate) return null;
-  if (isTodayDate(task.dueDate)) {
+  const dueDate = safeOptionalString(task.dueDate);
+  if (!dueDate) return null;
+  const dueTime = safeOptionalString(task.dueTime);
+  if (isTodayDate(dueDate)) {
     const todayWord = lang === 'ar' ? 'اليوم' : 'Today';
-    return task.dueTime ? `${todayWord} · ${formatTimeString(task.dueTime, lang)}` : todayWord;
+    const formattedTime = dueTime ? formatTimeString(dueTime, lang) : '';
+    return formattedTime ? `${todayWord} · ${formattedTime}` : todayWord;
   }
-  const parsed = parseIsoDate(task.dueDate);
-  if (!parsed) return task.dueDate;
+  const parsed = parseIsoDate(dueDate);
+  if (!parsed) return dueDate;
   try {
     const datePart = new Intl.DateTimeFormat(lang === 'ar' ? 'ar-SA' : 'en-US', {
       month: 'short',
       day: 'numeric',
     }).format(parsed);
-    return task.dueTime
-      ? `${datePart} · ${formatTimeString(task.dueTime, lang)}`
-      : datePart;
+    const formattedTime = dueTime ? formatTimeString(dueTime, lang) : '';
+    return formattedTime ? `${datePart} · ${formattedTime}` : datePart;
   } catch {
-    return task.dueDate;
+    return dueDate;
   }
 }
 
@@ -104,25 +120,28 @@ function toWidgetTask(
   const hasIncompleteSubtasks = Boolean(
     parent && progress?.hasSubtasks && progress.remaining > 0
   );
+  const rawTitle = safeString(task.title).trim();
+  const dueDate = safeOptionalString(task.dueDate);
+  const dueTime = safeOptionalString(task.dueTime);
 
   return {
-    id: task.id,
+    id: safeString(task.id) || `task_${Math.random().toString(36).slice(2, 8)}`,
     title: privacyMode
       ? lang === 'ar'
         ? 'مهمة مجدولة'
         : 'Scheduled task'
-      : task.title,
-    dueDate: task.dueDate,
-    dueTime: task.dueTime,
+      : rawTitle || (lang === 'ar' ? 'مهمة بدون عنوان' : 'Untitled task'),
+    dueDate,
+    dueTime,
     dueLabel: formatWidgetDueLabel(task, lang),
-    priority: task.priority || 'medium',
-    status: task.status || 'pending',
-    completed,
-    isOverdue: !completed && isOverdueDate(task.dueDate),
-    isParent: parent,
+    priority: safeOptionalString(task.priority) || 'medium',
+    status: safeOptionalString(task.status) || (completed ? 'completed' : 'pending'),
+    completed: Boolean(completed),
+    isOverdue: !completed && isOverdueDate(dueDate),
+    isParent: Boolean(parent),
     canCompleteInline: !hasIncompleteSubtasks,
-    subtasksTotal: progress?.total ?? 0,
-    subtasksCompleted: progress?.completed ?? 0,
+    subtasksTotal: safeNonNegInt(progress?.total),
+    subtasksCompleted: safeNonNegInt(progress?.completed),
   };
 }
 
@@ -134,7 +153,10 @@ export function buildWidgetSnapshot(params: {
   appTheme: ThemeMode;
   config: WidgetConfig;
 }): WidgetSnapshotPayload {
-  const { isSignedIn, tasks, notes, language, appTheme, config } = params;
+  const { isSignedIn, language, appTheme } = params;
+  const tasks = Array.isArray(params.tasks) ? params.tasks.filter(Boolean) : [];
+  const notes = Array.isArray(params.notes) ? params.notes.filter(Boolean) : [];
+  const config: WidgetConfig = { ...DEFAULT_WIDGET_CONFIG, ...(params.config || {}) };
   const isRTL = language === 'ar';
   const resolvedTheme =
     config.widgetTheme === 'auto' ? appTheme : config.widgetTheme;
@@ -147,8 +169,8 @@ export function buildWidgetSnapshot(params: {
       isRTL,
       theme: resolvedTheme,
       dataMode: config.dataMode,
-      showPinnedNote: config.showPinnedNote,
-      privacyMode: config.privacyMode,
+      showPinnedNote: Boolean(config.showPinnedNote),
+      privacyMode: Boolean(config.privacyMode),
       remainingCount: 0,
       completedCount: 0,
       totalCount: 0,
@@ -165,21 +187,24 @@ export function buildWidgetSnapshot(params: {
   const pendingTop = topLevel.filter((t) => !isTaskCompleted(t));
   const completedTop = topLevel.filter(isTaskCompleted);
 
-  const todayRelevant = topLevel.filter(
-    (t) => t.bucket === 'today' || (t.dueDate && t.dueDate.split('T')[0] <= todayIso)
-  );
+  const todayRelevant = topLevel.filter((t) => {
+    const due = safeOptionalString(t.dueDate);
+    return t.bucket === 'today' || Boolean(due && due.split('T')[0] <= todayIso);
+  });
   const effectivePool = todayRelevant.length > 0 ? todayRelevant : topLevel;
   const poolTotal = effectivePool.length;
   const poolCompleted = effectivePool.filter(isTaskCompleted).length;
   const poolRemaining = Math.max(0, poolTotal - poolCompleted);
   const completionRate =
-    poolTotal > 0 ? Math.round((poolCompleted / poolTotal) * 100) : 0;
+    poolTotal > 0 ? safeNonNegInt((poolCompleted / poolTotal) * 100) : 0;
 
   const sortedPending = [...pendingTop].sort((a, b) => {
-    if (a.dueDate && b.dueDate) return a.dueDate.localeCompare(b.dueDate);
-    if (a.dueDate && !b.dueDate) return -1;
-    if (!a.dueDate && b.dueDate) return 1;
-    return (b.createdAt || '').localeCompare(a.createdAt || '');
+    const aDue = safeOptionalString(a.dueDate);
+    const bDue = safeOptionalString(b.dueDate);
+    if (aDue && bDue) return aDue.localeCompare(bDue);
+    if (aDue && !bDue) return -1;
+    if (!aDue && bDue) return 1;
+    return safeString(b.createdAt).localeCompare(safeString(a.createdAt));
   });
 
   const scopedPending = sortedPending.filter((t) => {
@@ -187,11 +212,8 @@ export function buildWidgetSnapshot(params: {
       return t.priority === 'high';
     }
     if (config.taskScope === 'today' && config.dataMode === 'today') {
-      return (
-        t.bucket === 'today' ||
-        !t.dueDate ||
-        t.dueDate.split('T')[0] <= todayIso
-      );
+      const due = safeOptionalString(t.dueDate);
+      return t.bucket === 'today' || !due || due.split('T')[0] <= todayIso;
     }
     return true;
   });
@@ -200,17 +222,19 @@ export function buildWidgetSnapshot(params: {
 
   const widgetTasks = displayPool
     .slice(0, 6)
-    .map((t) => toWidgetTask(t, tasks, language, config.privacyMode));
+    .map((t) => toWidgetTask(t, tasks, language, Boolean(config.privacyMode)));
 
   const highPriorityTasks = sortedPending
     .filter((t) => t.priority === 'high')
     .slice(0, 4)
-    .map((t) => toWidgetTask(t, tasks, language, config.privacyMode));
+    .map((t) => toWidgetTask(t, tasks, language, Boolean(config.privacyMode)));
 
   const pinned = notes
-    .filter((n) => !n.deleted && !n.archived && n.pinned)
+    .filter((n) => !n.deleted && !n.archived && Boolean(n.pinned))
     .sort((a, b) =>
-      (b.updatedAt || b.createdAt || '').localeCompare(a.updatedAt || a.createdAt || '')
+      (safeString(b.updatedAt) || safeString(b.createdAt)).localeCompare(
+        safeString(a.updatedAt) || safeString(a.createdAt)
+      )
     )[0];
 
   const fallbackNote =
@@ -218,19 +242,21 @@ export function buildWidgetSnapshot(params: {
     notes
       .filter((n) => !n.deleted && !n.archived)
       .sort((a, b) =>
-        (b.updatedAt || b.createdAt || '').localeCompare(a.updatedAt || a.createdAt || '')
+        (safeString(b.updatedAt) || safeString(b.createdAt)).localeCompare(
+          safeString(a.updatedAt) || safeString(a.createdAt)
+        )
       )[0];
 
   const pinnedNote: WidgetNotePayload | null = fallbackNote
     ? {
-        id: fallbackNote.id,
+        id: safeString(fallbackNote.id) || 'note_pinned',
         title:
-          fallbackNote.title?.trim() ||
+          safeString(fallbackNote.title).trim() ||
           (language === 'ar' ? 'ملاحظة مثبتة' : 'Pinned Note'),
         snippet: config.privacyMode
           ? ''
-          : (fallbackNote.content || '').replace(/\s+/g, ' ').trim().slice(0, 96),
-        category: fallbackNote.category || '',
+          : safeString(fallbackNote.content).replace(/\s+/g, ' ').trim().slice(0, 96),
+        category: safeString(fallbackNote.category),
         colorId: getNoteColorMeta(fallbackNote.color).id,
       }
     : null;
@@ -240,13 +266,13 @@ export function buildWidgetSnapshot(params: {
     isSignedIn: true,
     language,
     isRTL,
-    theme: resolvedTheme,
+    theme: safeOptionalString(resolvedTheme) || 'classic',
     dataMode: config.dataMode,
-    showPinnedNote: config.showPinnedNote,
-    privacyMode: config.privacyMode,
-    remainingCount: poolRemaining || pendingTop.length,
-    completedCount: poolCompleted || completedTop.length,
-    totalCount: poolTotal || topLevel.length,
+    showPinnedNote: Boolean(config.showPinnedNote),
+    privacyMode: Boolean(config.privacyMode),
+    remainingCount: safeNonNegInt(poolRemaining || pendingTop.length),
+    completedCount: safeNonNegInt(poolCompleted || completedTop.length),
+    totalCount: safeNonNegInt(poolTotal || topLevel.length),
     completionRate,
     tasks: widgetTasks,
     highPriorityTasks,

@@ -37,6 +37,7 @@ import {
 } from '../services/authService';
 import {
   listenToTasks,
+  fetchTasksOnce,
   createTask as fbCreateTask,
   updateTask as fbUpdateTask,
   deleteTask as fbDeleteTask,
@@ -49,6 +50,7 @@ import {
 } from '../services/taskService';
 import {
   listenToNotes,
+  fetchNotesOnce,
   createNote as fbCreateNote,
   updateNote as fbUpdateNote,
   deleteNote as fbDeleteNote,
@@ -94,7 +96,19 @@ import {
   DEFAULT_WIDGET_CONFIG,
   consumePendingWidgetCompletions,
   syncWidgetSnapshot,
+  syncWidgetSnapshotDetailed,
+  type WidgetBridgeSyncResult,
 } from '../services/widgetService';
+
+export interface WidgetSyncOutcome {
+  ok: boolean;
+  source: 'firebase' | 'cache' | 'signed_out';
+  tasksCount: number;
+  hasPinnedNote: boolean;
+  updatedAt: string;
+  reason?: WidgetBridgeSyncResult['reason'] | 'not_signed_in';
+  errorMessage?: string;
+}
 
 interface ToastState {
   message: string;
@@ -123,7 +137,10 @@ interface SairContextValue {
   triggerHaptic: (kind?: 'light' | 'medium' | 'success' | 'warning') => void;
   updatePreferences: (next: Partial<UserPreferences>) => Promise<void>;
   updateWidgetConfig: (next: Partial<WidgetConfig>) => Promise<void>;
-  syncWidgetsNow: () => Promise<boolean>;
+  syncWidgetsNow: (options?: {
+    configOverride?: WidgetConfig;
+    forceFetch?: boolean;
+  }) => Promise<WidgetSyncOutcome>;
   handleSignOut: () => Promise<void>;
   handleUpdateProfile: (displayName?: string, photoURL?: string | null) => Promise<UserProfile | null>;
   handleChangePassword: (newPassword: string) => Promise<void>;
@@ -187,11 +204,13 @@ export function SairProvider({ children }: { children: React.ReactNode }) {
   const [tasks, setTasks] = useState<Task[]>([]);
   const tasksRef = useRef<Task[]>([]);
   const [notes, setNotes] = useState<Note[]>([]);
+  const notesRef = useRef<Note[]>([]);
   const [activity, setActivity] = useState<ActivityItem[]>([]);
   const [reminders, setReminders] = useState<Reminder[]>([]);
   const [notifications, setNotifications] = useState<AppNotification[]>([]);
   const [preferences, setPreferences] = useState<UserPreferences>(DEFAULT_PREFERENCES);
   const [widgetConfig, setWidgetConfig] = useState<WidgetConfig>(DEFAULT_WIDGET_CONFIG);
+  const widgetConfigRef = useRef<WidgetConfig>(DEFAULT_WIDGET_CONFIG);
   const [notificationPermission, setNotificationPermission] =
     useState<NotificationPermissionState>('undetermined');
   const [toast, setToast] = useState<ToastState | null>(null);
@@ -205,13 +224,27 @@ export function SairProvider({ children }: { children: React.ReactNode }) {
   }, [tasks]);
 
   useEffect(() => {
+    notesRef.current = notes;
+  }, [notes]);
+
+  useEffect(() => {
+    widgetConfigRef.current = widgetConfig;
+  }, [widgetConfig]);
+
+  useEffect(() => {
     configureNotificationHandler();
     getNativeNotificationPermission().then(setNotificationPermission).catch(() => {});
     getCachedJson<UserPreferences>(CACHE_KEYS.preferences).then((cached) => {
       if (cached) setPreferences((prev) => ({ ...prev, ...cached }));
     });
     getCachedJson<WidgetConfig>(CACHE_KEYS.widgetConfig).then((cached) => {
-      if (cached) setWidgetConfig((prev) => ({ ...prev, ...cached }));
+      if (cached) {
+        setWidgetConfig((prev) => {
+          const merged = { ...prev, ...cached };
+          widgetConfigRef.current = merged;
+          return merged;
+        });
+      }
     });
   }, []);
 
@@ -266,7 +299,10 @@ export function SairProvider({ children }: { children: React.ReactNode }) {
           tasksRef.current = cachedTasks;
           setTasks(cachedTasks);
         }
-        if (cachedNotes) setNotes(cachedNotes);
+        if (cachedNotes) {
+          notesRef.current = cachedNotes;
+          setNotes(cachedNotes);
+        }
         if (cachedActivity) setActivity(cachedActivity);
 
         try {
@@ -292,6 +328,7 @@ export function SairProvider({ children }: { children: React.ReactNode }) {
         setCurrentUser(null);
         setUserProfile(null);
         tasksRef.current = [];
+        notesRef.current = [];
         setTasks([]);
         setNotes([]);
         setActivity([]);
@@ -312,17 +349,29 @@ export function SairProvider({ children }: { children: React.ReactNode }) {
       return;
     }
 
-    setIsLoading(true);
+    const hasWarmCache = tasksRef.current.length > 0 || notesRef.current.length > 0;
+    setIsLoading(!hasWarmCache);
     let tasksLoaded = false;
     let notesLoaded = false;
+    let cancelled = false;
 
     const finishIfReady = () => {
-      if (tasksLoaded && notesLoaded) setIsLoading(false);
+      if (!cancelled && tasksLoaded && notesLoaded) {
+        setIsLoading(false);
+      }
     };
+
+    // Never leave the app on an infinite loading spinner if Firebase RTDB is slow/offline
+    const loadingFallbackTimer = setTimeout(() => {
+      if (!cancelled) {
+        setIsLoading(false);
+      }
+    }, 5000);
 
     const unsubTasks = listenToTasks(
       userId,
       (fetched) => {
+        if (cancelled) return;
         tasksRef.current = fetched;
         setTasks(fetched);
         setCachedJson(CACHE_KEYS.tasks(userId), fetched);
@@ -338,6 +387,8 @@ export function SairProvider({ children }: { children: React.ReactNode }) {
     const unsubNotes = listenToNotes(
       userId,
       (fetched) => {
+        if (cancelled) return;
+        notesRef.current = fetched;
         setNotes(fetched);
         setCachedJson(CACHE_KEYS.notes(userId), fetched);
         notesLoaded = true;
@@ -350,20 +401,28 @@ export function SairProvider({ children }: { children: React.ReactNode }) {
     );
 
     const unsubActivity = listenToActivity(userId, (fetched) => {
-      setActivity(fetched);
-      setCachedJson(CACHE_KEYS.activity(userId), fetched);
+      if (!cancelled) {
+        setActivity(fetched);
+        setCachedJson(CACHE_KEYS.activity(userId), fetched);
+      }
     });
 
     const unsubReminders = listenToReminders(userId, (fetched) => {
-      setReminders(fetched);
-      setCachedJson(CACHE_KEYS.reminders(userId), fetched);
+      if (!cancelled) {
+        setReminders(fetched);
+        setCachedJson(CACHE_KEYS.reminders(userId), fetched);
+      }
     });
 
     const unsubNotifs = listenToNotifications(userId, (fetched) => {
-      setNotifications(fetched);
+      if (!cancelled) {
+        setNotifications(fetched);
+      }
     });
 
     return () => {
+      cancelled = true;
+      clearTimeout(loadingFallbackTimer);
       unsubTasks();
       unsubNotes();
       unsubActivity();
@@ -389,35 +448,121 @@ export function SairProvider({ children }: { children: React.ReactNode }) {
   );
 
   const updateWidgetConfig = useCallback(async (next: Partial<WidgetConfig>) => {
-    setWidgetConfig((prev) => {
-      const merged = { ...prev, ...next };
-      setCachedJson(CACHE_KEYS.widgetConfig, merged);
-      return merged;
-    });
+    const merged = { ...widgetConfigRef.current, ...next };
+    widgetConfigRef.current = merged;
+    setWidgetConfig(merged);
+    await setCachedJson(CACHE_KEYS.widgetConfig, merged);
   }, []);
 
-  const syncWidgetsNow = useCallback(async () => {
-    return syncWidgetSnapshot({
-      isSignedIn: Boolean(userId),
-      tasks: tasksRef.current,
-      notes,
-      language,
-      appTheme: theme,
-      config: widgetConfig,
-    });
-  }, [userId, notes, language, theme, widgetConfig]);
+  const syncWidgetsNow = useCallback(
+    async (options?: {
+      configOverride?: WidgetConfig;
+      forceFetch?: boolean;
+    }): Promise<WidgetSyncOutcome> => {
+      const effectiveConfig = options?.configOverride || widgetConfigRef.current;
 
-  // Automatically keep App Group Widget snapshot up to date
+      if (!userId) {
+        const res = await syncWidgetSnapshotDetailed({
+          isSignedIn: false,
+          tasks: [],
+          notes: [],
+          language,
+          appTheme: theme,
+          config: effectiveConfig,
+        });
+        return {
+          ok: false,
+          source: 'signed_out',
+          tasksCount: 0,
+          hasPinnedNote: false,
+          updatedAt: res.snapshot.updatedAt,
+          reason: 'not_signed_in',
+          errorMessage: res.bridgeResult.message,
+        };
+      }
+
+      let effectiveTasks = tasksRef.current;
+      let effectiveNotes = notesRef.current;
+      let source: 'firebase' | 'cache' = 'cache';
+
+      if (options?.forceFetch !== false) {
+        try {
+          const [freshTasks, freshNotes] = await Promise.all([
+            fetchTasksOnce(userId, 5000),
+            fetchNotesOnce(userId, 5000),
+          ]);
+          effectiveTasks = freshTasks;
+          effectiveNotes = freshNotes;
+          tasksRef.current = freshTasks;
+          notesRef.current = freshNotes;
+          setTasks(freshTasks);
+          setNotes(freshNotes);
+          setCachedJson(CACHE_KEYS.tasks(userId), freshTasks).catch(() => null);
+          setCachedJson(CACHE_KEYS.notes(userId), freshNotes).catch(() => null);
+          source = 'firebase';
+        } catch (err) {
+          console.warn('[SairContext] Firebase widget fetch fallback to cache:', err);
+          if (effectiveTasks.length === 0) {
+            const cachedT = await getCachedJson<Task[]>(CACHE_KEYS.tasks(userId));
+            if (cachedT) {
+              effectiveTasks = cachedT;
+              tasksRef.current = cachedT;
+            }
+          }
+          if (effectiveNotes.length === 0) {
+            const cachedN = await getCachedJson<Note[]>(CACHE_KEYS.notes(userId));
+            if (cachedN) {
+              effectiveNotes = cachedN;
+              notesRef.current = cachedN;
+            }
+          }
+        }
+      }
+
+      const result = await syncWidgetSnapshotDetailed({
+        isSignedIn: true,
+        tasks: effectiveTasks,
+        notes: effectiveNotes,
+        language,
+        appTheme: theme,
+        config: effectiveConfig,
+      });
+
+      return {
+        ok: result.ok,
+        source,
+        tasksCount: result.snapshot.tasks.length,
+        hasPinnedNote: Boolean(result.snapshot.pinnedNote),
+        updatedAt: result.snapshot.updatedAt,
+        reason: result.bridgeResult.reason,
+        errorMessage: result.bridgeResult.message,
+      };
+    },
+    [userId, language, theme]
+  );
+
+  // Debounced background sync to keep App Group Widget snapshot up to date without flooding native XPC
   useEffect(() => {
     if (authLoading) return;
-    syncWidgetSnapshot({
-      isSignedIn: Boolean(userId),
-      tasks,
-      notes,
-      language,
-      appTheme: theme,
-      config: widgetConfig,
-    }).catch(() => null);
+    let cancelled = false;
+    const timer = setTimeout(() => {
+      if (cancelled) return;
+      syncWidgetSnapshot({
+        isSignedIn: Boolean(userId),
+        tasks,
+        notes,
+        language,
+        appTheme: theme,
+        config: widgetConfig,
+      }).catch((err) => {
+        console.warn('[SairContext] Auto widget sync warning:', err);
+      });
+    }, 180);
+
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
   }, [authLoading, userId, tasks, notes, language, theme, widgetConfig]);
 
   // Reconcile any tasks completed directly from iOS Widget when returning to the app

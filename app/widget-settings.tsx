@@ -1,5 +1,6 @@
-import React, { useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  ActivityIndicator,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -10,9 +11,11 @@ import {
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { router } from 'expo-router';
 import {
+  AlertCircle,
   ArrowLeft,
   ArrowRight,
   Check,
+  CheckCircle2,
   EyeOff,
   LayoutGrid,
   Palette,
@@ -21,10 +24,11 @@ import {
 } from 'lucide-react-native';
 import { useTheme } from '../src/theme/ThemeContext';
 import { useLanguage } from '../src/i18n/LanguageContext';
-import { useSair } from '../src/contexts/SairContext';
+import { useSair, type WidgetSyncOutcome } from '../src/contexts/SairContext';
 import { isWidgetBridgeAvailable } from '../modules/sair-widget-bridge/src';
 import { FONTS, RADII, SPACING, cardShadow } from '../src/theme/tokens';
 import type {
+  WidgetConfig,
   WidgetDataMode,
   WidgetTaskScope,
   WidgetThemeChoice,
@@ -42,24 +46,106 @@ const TASK_SCOPES: WidgetTaskScope[] = ['today', 'all_pending', 'high_priority']
 
 const WIDGET_THEMES: WidgetThemeChoice[] = ['auto', 'classic', 'light', 'dark'];
 
+type WidgetSyncStatus = 'idle' | 'loading' | 'success' | 'error';
+
 export default function WidgetSettingsScreen() {
   const { colors } = useTheme();
   const { isRTL, writingDirection, textAlign, t } = useLanguage();
   const { widgetConfig, updateWidgetConfig, syncWidgetsNow, showToast, triggerHaptic } =
     useSair();
 
-  const [syncing, setSyncing] = useState(false);
+  const [syncStatus, setSyncStatus] = useState<WidgetSyncStatus>('idle');
+  const [syncError, setSyncError] = useState<string | null>(null);
+  const [lastOutcome, setLastOutcome] = useState<WidgetSyncOutcome | null>(null);
+  const mountedRef = useRef(true);
   const bridgeReady = isWidgetBridgeAvailable();
+  const syncing = syncStatus === 'loading';
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  const resolveSyncErrorMessage = useCallback(
+    (outcome?: WidgetSyncOutcome | null): string => {
+      switch (outcome?.reason) {
+        case 'not_signed_in':
+          return t('widgets.syncErrorNotSignedIn');
+        case 'bridge_unavailable':
+        case 'not_ios':
+          return t('widgets.syncErrorBridgeUnavailable');
+        case 'app_group_unavailable':
+          return t('widgets.syncErrorAppGroup');
+        case 'timeout':
+          return t('widgets.syncErrorTimeout');
+        default:
+          return outcome?.errorMessage || t('widgets.syncErrorGeneric');
+      }
+    },
+    [t]
+  );
+
+  const runWidgetSync = useCallback(
+    async (options?: {
+      configOverride?: WidgetConfig;
+      forceFetch?: boolean;
+      notifyToast?: boolean;
+    }) => {
+      setSyncStatus('loading');
+      setSyncError(null);
+      try {
+        const outcome = await syncWidgetsNow({
+          configOverride: options?.configOverride,
+          forceFetch: options?.forceFetch ?? true,
+        });
+        if (!mountedRef.current) return;
+
+        setLastOutcome(outcome);
+        if (outcome.ok) {
+          setSyncStatus('success');
+          if (options?.notifyToast) {
+            showToast(t('widgets.syncedToast'), 'success');
+          }
+        } else {
+          const msg = resolveSyncErrorMessage(outcome);
+          setSyncStatus('error');
+          setSyncError(msg);
+          if (options?.notifyToast) {
+            showToast(msg, 'error');
+          }
+        }
+      } catch (err) {
+        if (!mountedRef.current) return;
+        const msg =
+          err instanceof Error && err.name === 'TimeoutError'
+            ? t('widgets.syncErrorTimeout')
+            : t('widgets.syncErrorGeneric');
+        setSyncStatus('error');
+        setSyncError(msg);
+        if (options?.notifyToast) {
+          showToast(msg, 'error');
+        }
+      }
+    },
+    [syncWidgetsNow, resolveSyncErrorMessage, showToast, t]
+  );
+
+  useEffect(() => {
+    runWidgetSync({ forceFetch: true, notifyToast: false });
+  }, [runWidgetSync]);
+
+  const handleConfigChange = async (next: Partial<WidgetConfig>) => {
+    const merged: WidgetConfig = { ...widgetConfig, ...next };
+    await updateWidgetConfig(next);
+    runWidgetSync({ configOverride: merged, forceFetch: false, notifyToast: false });
+  };
 
   const handleSyncNow = async () => {
-    setSyncing(true);
+    if (syncing) return;
     triggerHaptic('light');
-    try {
-      await syncWidgetsNow();
-      showToast(t('widgets.syncedToast'), 'success');
-    } finally {
-      setSyncing(false);
-    }
+    await runWidgetSync({ forceFetch: true, notifyToast: true });
   };
 
   return (
@@ -90,6 +176,96 @@ export default function WidgetSettingsScreen() {
         contentContainerStyle={styles.scrollContent}
         showsVerticalScrollIndicator={false}
       >
+        {/* Non-blocking sync status banner (loading / success / error + retry) */}
+        {syncStatus !== 'idle' ? (
+          <View
+            style={[
+              styles.statusCard,
+              {
+                backgroundColor:
+                  syncStatus === 'error'
+                    ? colors.dangerSoft || colors.canvasElevated
+                    : colors.canvasElevated,
+                borderColor:
+                  syncStatus === 'error'
+                    ? colors.danger
+                    : syncStatus === 'success'
+                    ? colors.sage
+                    : colors.accentBorder,
+                flexDirection: isRTL ? 'row-reverse' : 'row',
+              },
+            ]}
+          >
+            {syncStatus === 'loading' ? (
+              <ActivityIndicator size="small" color={colors.accent} />
+            ) : syncStatus === 'success' ? (
+              <CheckCircle2 size={18} color={colors.sage} />
+            ) : (
+              <AlertCircle size={18} color={colors.danger} />
+            )}
+
+            <View style={{ flex: 1 }}>
+              <Text
+                style={[
+                  styles.statusBannerTitle,
+                  {
+                    color:
+                      syncStatus === 'error'
+                        ? colors.danger
+                        : colors.textPrimary,
+                    textAlign,
+                    writingDirection,
+                  },
+                ]}
+              >
+                {syncStatus === 'loading'
+                  ? t('widgets.syncingStatus')
+                  : syncStatus === 'success'
+                  ? t('widgets.syncedToast')
+                  : t('widgets.syncErrorTitle')}
+              </Text>
+              {syncStatus === 'success' && lastOutcome ? (
+                <Text
+                  style={[
+                    styles.statusBannerSub,
+                    { color: colors.textSecondary, textAlign, writingDirection },
+                  ]}
+                >
+                  {t('widgets.syncSuccessDetails', {
+                    tasks: lastOutcome.tasksCount,
+                    source:
+                      lastOutcome.source === 'firebase'
+                        ? t('widgets.syncSourceFirebase')
+                        : t('widgets.syncSourceCache'),
+                  })}
+                </Text>
+              ) : null}
+              {syncStatus === 'error' && syncError ? (
+                <Text
+                  style={[
+                    styles.statusBannerSub,
+                    { color: colors.textSecondary, textAlign, writingDirection },
+                  ]}
+                >
+                  {syncError}
+                </Text>
+              ) : null}
+            </View>
+
+            {syncStatus === 'error' ? (
+              <Pressable
+                onPress={handleSyncNow}
+                style={[
+                  styles.retryBtn,
+                  { backgroundColor: colors.danger, borderColor: colors.danger },
+                ]}
+              >
+                <Text style={styles.retryBtnText}>{t('widgets.retrySync')}</Text>
+              </Pressable>
+            ) : null}
+          </View>
+        ) : null}
+
         {/* How to add guide */}
         <View
           style={[
@@ -173,7 +349,7 @@ export default function WidgetSettingsScreen() {
                   key={mode}
                   onPress={() => {
                     triggerHaptic('light');
-                    updateWidgetConfig({ dataMode: mode });
+                    handleConfigChange({ dataMode: mode });
                   }}
                   style={[
                     styles.optionRow,
@@ -216,7 +392,7 @@ export default function WidgetSettingsScreen() {
                   key={scope}
                   onPress={() => {
                     triggerHaptic('light');
-                    updateWidgetConfig({ taskScope: scope });
+                    handleConfigChange({ taskScope: scope });
                   }}
                   style={[
                     styles.optionRow,
@@ -275,7 +451,7 @@ export default function WidgetSettingsScreen() {
             </View>
             <Switch
               value={widgetConfig.showPinnedNote}
-              onValueChange={(v) => updateWidgetConfig({ showPinnedNote: v })}
+              onValueChange={(v) => handleConfigChange({ showPinnedNote: v })}
               trackColor={{ false: colors.canvasMuted, true: colors.accent }}
               thumbColor="#FFFFFF"
             />
@@ -305,7 +481,7 @@ export default function WidgetSettingsScreen() {
             </View>
             <Switch
               value={widgetConfig.privacyMode}
-              onValueChange={(v) => updateWidgetConfig({ privacyMode: v })}
+              onValueChange={(v) => handleConfigChange({ privacyMode: v })}
               trackColor={{ false: colors.canvasMuted, true: colors.accent }}
               thumbColor="#FFFFFF"
             />
@@ -345,7 +521,7 @@ export default function WidgetSettingsScreen() {
                   key={wt}
                   onPress={() => {
                     triggerHaptic('light');
-                    updateWidgetConfig({ widgetTheme: wt });
+                    handleConfigChange({ widgetTheme: wt });
                   }}
                   style={[
                     styles.themeChip,
@@ -377,13 +553,19 @@ export default function WidgetSettingsScreen() {
             styles.syncBtn,
             {
               backgroundColor: pressed ? colors.accentPressed : colors.accent,
-              opacity: syncing ? 0.7 : 1,
+              opacity: syncing ? 0.75 : 1,
               flexDirection: isRTL ? 'row-reverse' : 'row',
             },
           ]}
         >
-          <RefreshCw size={16} color="#FFFFFF" />
-          <Text style={styles.syncBtnText}>{t('widgets.syncNow')}</Text>
+          {syncing ? (
+            <ActivityIndicator size="small" color="#FFFFFF" />
+          ) : (
+            <RefreshCw size={16} color="#FFFFFF" />
+          )}
+          <Text style={styles.syncBtnText}>
+            {syncing ? t('widgets.syncingStatus') : t('widgets.syncNow')}
+          </Text>
         </Pressable>
       </ScrollView>
     </SafeAreaView>
@@ -506,5 +688,34 @@ const styles = StyleSheet.create({
     color: '#FFFFFF',
     fontFamily: FONTS.semibold,
     fontSize: 15,
+  },
+  statusCard: {
+    borderRadius: RADII.lg,
+    borderWidth: 1,
+    paddingHorizontal: SPACING.md,
+    paddingVertical: 12,
+    alignItems: 'center',
+    gap: 10,
+  },
+  statusBannerTitle: {
+    fontFamily: FONTS.semibold,
+    fontSize: 13.5,
+  },
+  statusBannerSub: {
+    fontFamily: FONTS.regular,
+    fontSize: 12,
+    marginTop: 2,
+    lineHeight: 17,
+  },
+  retryBtn: {
+    borderRadius: RADII.pill,
+    borderWidth: 1,
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+  },
+  retryBtnText: {
+    color: '#FFFFFF',
+    fontFamily: FONTS.semibold,
+    fontSize: 12,
   },
 });

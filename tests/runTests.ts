@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
 import {
   canAddSubtaskTo,
   canManuallyCompleteTask,
@@ -32,6 +34,7 @@ import {
   DEFAULT_WIDGET_CONFIG,
   buildWidgetSnapshot,
 } from '../src/utils/widgetSnapshot.ts';
+import { TimeoutError, withTimeout } from '../src/utils/asyncTimeout.ts';
 import type { Note, Task } from '../src/types/models.ts';
 
 function makeTask(partial: Partial<Task> & { id: string; title: string }): Task {
@@ -220,4 +223,83 @@ assert.equal(privateSnap.theme, 'dark');
 assert.equal(privateSnap.pinnedNote?.snippet, '');
 assert.equal(privateSnap.tasks[0]?.title, 'Scheduled task');
 
-console.log(`ALL SAIR-iOS TESTS PASSED (${arKeys.size} i18n keys verified)`);
+// 10. Widget Today Mode, Malformed Data Resilience & Timeout Guard
+const malformedTask = {
+  id: 'malformed_1',
+  title: undefined as unknown as string,
+  dueDate: 17123456 as unknown as string,
+  dueTime: { bad: true } as unknown as string,
+  priority: null as unknown as Task['priority'],
+  status: undefined as unknown as Task['status'],
+  bucket: 'today',
+  completed: false,
+  createdAt: '',
+  updatedAt: '',
+  description: '',
+  notes: '',
+  dueLabel: null,
+  category: '',
+  completedAt: null,
+  taskType: 'regular',
+  parentId: null,
+  order: 0,
+} as Task;
+
+const malformedNote = {
+  id: 'malformed_n1',
+  title: '',
+  content: 12345 as unknown as string,
+  category: '',
+  type: 'text',
+  pinned: true,
+  color: '#FFFFFF',
+  createdAt: '',
+  updatedAt: '',
+} as Note;
+
+const resilientSnap = buildWidgetSnapshot({
+  isSignedIn: true,
+  tasks: [regular, malformedTask],
+  notes: [malformedNote],
+  language: 'ar',
+  appTheme: 'classic',
+  config: { ...DEFAULT_WIDGET_CONFIG, dataMode: 'today', taskScope: 'today' },
+});
+assert.equal(resilientSnap.isSignedIn, true);
+assert.equal(resilientSnap.dataMode, 'today');
+assert.ok(resilientSnap.tasks.length >= 2);
+assert.equal(typeof resilientSnap.tasks[0].title, 'string');
+assert.ok(!Number.isNaN(resilientSnap.completionRate));
+assert.equal(resilientSnap.pinnedNote?.title, 'ملاحظة مثبتة');
+
+async function runAsyncChecks() {
+  const fastResult = await withTimeout(Promise.resolve('synced'), 200, 'fastTest');
+  assert.equal(fastResult, 'synced');
+
+  await assert.rejects(
+    () => withTimeout(new Promise(() => {}), 30, 'hungNativeBridge'),
+    (err: unknown) => err instanceof TimeoutError && err.timeoutMs === 30
+  );
+
+  // Verify Swift App Group & non-blocking WidgetCenter contract
+  const bridgeSwift = fs.readFileSync(
+    path.join(process.cwd(), 'modules/sair-widget-bridge/ios/SairWidgetBridgeModule.swift'),
+    'utf8'
+  );
+  const modelsSwift = fs.readFileSync(
+    path.join(process.cwd(), 'targets/SairWidgets/WidgetModels.swift'),
+    'utf8'
+  );
+  assert.ok(!bridgeSwift.includes('.synchronize()'), 'Swift bridge must not call blocking UserDefaults.synchronize()');
+  assert.ok(!modelsSwift.includes('.synchronize()'), 'WidgetModels must not call blocking UserDefaults.synchronize()');
+  assert.ok(bridgeSwift.includes('DispatchQueue.main.async'), 'WidgetCenter reload should be dispatched asynchronously');
+  assert.ok(modelsSwift.includes('group.xyz.saeer.ios.widgets'));
+  assert.ok(modelsSwift.includes('sair_widget_snapshot.json'));
+
+  console.log(`ALL SAIR-iOS TESTS PASSED (${arKeys.size} i18n keys verified)`);
+}
+
+runAsyncChecks().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});

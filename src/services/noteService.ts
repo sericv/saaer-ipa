@@ -1,7 +1,29 @@
-import { ref, set, update, remove, onValue } from 'firebase/database';
+import { ref, set, update, remove, onValue, get } from 'firebase/database';
 import { database } from '../config/firebase';
 import { Note } from '../types/models';
 import { normalizeNoteColor } from '../utils/noteColors';
+import { withTimeout } from '../utils/asyncTimeout';
+
+function mapNotesSnapshot(data: Record<string, Omit<Note, 'id'>> | null): Note[] {
+  if (!data || typeof data !== 'object') {
+    return [];
+  }
+  const list: Note[] = Object.keys(data)
+    .map((key) => ({
+      id: key,
+      ...data[key],
+    }))
+    .filter((n) => !n.deleted);
+
+  list.sort((a, b) => {
+    if (Boolean(a.pinned) !== Boolean(b.pinned)) return a.pinned ? -1 : 1;
+    return (
+      new Date(b.updatedAt || b.createdAt || 0).getTime() -
+      new Date(a.updatedAt || a.createdAt || 0).getTime()
+    );
+  });
+  return list;
+}
 
 export function listenToNotes(
   userId: string,
@@ -12,32 +34,19 @@ export function listenToNotes(
   return onValue(
     notesRef,
     (snapshot) => {
-      const data = snapshot.val() as Record<string, Omit<Note, 'id'>> | null;
-      if (!data) {
-        callback([]);
-        return;
-      }
-      const list: Note[] = Object.keys(data)
-        .map((key) => ({
-          id: key,
-          ...data[key],
-        }))
-        .filter((n) => !n.deleted);
-
-      list.sort((a, b) => {
-        if (Boolean(a.pinned) !== Boolean(b.pinned)) return a.pinned ? -1 : 1;
-        return (
-          new Date(b.updatedAt || b.createdAt || 0).getTime() -
-          new Date(a.updatedAt || a.createdAt || 0).getTime()
-        );
-      });
-      callback(list);
+      callback(mapNotesSnapshot(snapshot.val() as Record<string, Omit<Note, 'id'>> | null));
     },
     (error) => {
       console.error('[NoteService] Error fetching notes:', error);
       errorCallback?.(error);
     }
   );
+}
+
+export async function fetchNotesOnce(userId: string, timeoutMs = 6000): Promise<Note[]> {
+  const notesRef = ref(database, `users/${userId}/notes`);
+  const snapshot = await withTimeout(get(notesRef), timeoutMs, 'fetchNotesOnce');
+  return mapNotesSnapshot(snapshot.val() as Record<string, Omit<Note, 'id'>> | null);
 }
 
 export async function createNote(userId: string, noteData: Partial<Note>): Promise<Note> {

@@ -17,6 +17,7 @@ import { ref, set, get, remove } from 'firebase/database';
 import { auth, database } from '../config/firebase';
 import { LanguageCode, UserPreferences, UserProfile } from '../types/models';
 import { translate } from '../i18n/LanguageContext';
+import { withTimeout } from '../utils/asyncTimeout';
 
 let googleConfigured = false;
 
@@ -107,7 +108,7 @@ export async function syncUserProfile(
 
   try {
     const profileRef = ref(database, `users/${user.uid}/profile`);
-    const snapshot = await get(profileRef);
+    const snapshot = await withTimeout(get(profileRef), 6000, 'syncUserProfile.get');
     const existing = snapshot.exists() ? (snapshot.val() as Partial<UserProfile>) : null;
     const now = new Date().toISOString();
 
@@ -128,7 +129,7 @@ export async function syncUserProfile(
       ...(existing?.preferences ? { preferences: existing.preferences } : {}),
     };
 
-    await set(profileRef, profileData);
+    await withTimeout(set(profileRef, profileData), 6000, 'syncUserProfile.set');
     return profileData;
   } catch (err) {
     console.warn('[AuthService] Could not sync user profile:', err);
